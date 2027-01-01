@@ -210,19 +210,19 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <div v-if="updateAvailable" class="banner green" style="margin: 12px clamp(16px, 4vw, 36px) 0">
+      <div v-if="updateAvailable" class="banner green banner-shell">
         <Download :size="16" :stroke-width="1.5" style="margin-top: 2px" />
         <div class="flex-1">Доступна новая версия приложения.</div>
         <button class="btn btn-sm" @click="updateSW?.(true)">Обновить</button>
       </div>
-      <div v-if="!syncState.online" class="banner warn" style="margin: 12px clamp(16px, 4vw, 36px) 0">
+      <div v-if="!syncState.online" class="banner warn banner-shell">
         <WifiOff :size="16" :stroke-width="1.5" style="margin-top: 2px" />
         <div class="flex-1">
           Нет сети. Просмотр и изменения работают, <span v-if="syncState.pending">в очереди {{ syncState.pending }}</span>
           <span v-else>изменения синхронизируются автоматически</span>.
         </div>
       </div>
-      <div v-if="syncState.error" class="banner warn" style="margin: 12px clamp(16px, 4vw, 36px) 0">
+      <div v-if="syncState.error" class="banner warn banner-shell">
         <TriangleAlert :size="16" :stroke-width="1.5" style="margin-top: 2px" />
         <div class="flex-1">{{ syncState.error }}</div>
         <button class="btn btn-sm btn-secondary" @click="refreshAll">Повторить</button>
