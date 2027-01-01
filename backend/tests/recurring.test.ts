@@ -155,6 +155,22 @@ describe('recurring & weekly norms', () => {
     appDb.close();
   });
 
+  it('crisis mode removes non-deadline flexible tasks from the plan and keeps deadlines/pinned', () => {
+    const appDb = makeDb();
+    seedInitialData(appDb.sqlite, TZ, NOW);
+    const ctx = { tz: TZ, now: NOW };
+    const { createTask, getTask } = requireTasks();
+    const flexible = createTask(appDb.sqlite, { title: 'Гибкая', status: 'today', plannedDate: TODAY, plannedStart: '13:00', plannedEnd: '14:00' }, ctx);
+    const deadline = createTask(appDb.sqlite, { title: 'С дедлайном', status: 'today', plannedDate: TODAY, deadline: '2027-01-05T10:00:00.000Z' }, ctx);
+    const pinned = createTask(appDb.sqlite, { title: 'Закреплённая', status: 'today', plannedDate: TODAY, pinned: true }, ctx);
+    activateMode(appDb.sqlite, 'crisis', { reason: 'test' }, TZ, NOW);
+    expect((getTask(appDb.sqlite, flexible.id as string) as any).status).toBe('queued');
+    expect((getTask(appDb.sqlite, flexible.id as string) as any).planned_date).toBeNull();
+    expect((getTask(appDb.sqlite, deadline.id as string) as any).planned_date).toBe(TODAY);
+    expect((getTask(appDb.sqlite, pinned.id as string) as any).planned_date).toBe(TODAY);
+    appDb.close();
+  });
+
   it('temporary mode auto-returns after end date', () => {
     const appDb = makeDb();
     seedInitialData(appDb.sqlite, TZ, NOW);
@@ -197,3 +213,6 @@ function requireMod() {
   return { processModeSchedules: modesMod.processModeSchedules };
 }
 import * as modesMod from '../src/domain/modes.js';
+
+import * as tasksMod from '../src/domain/tasks.js';
+function requireTasks() { return { createTask: tasksMod.createTask, getTask: tasksMod.getTask }; }

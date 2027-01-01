@@ -126,6 +126,45 @@ describe('tasks & deferral', () => {
     appDb.close();
   });
 
+  it('sends a push when a deferred task returns unless it was completed', async () => {
+    const appDb = makeDb();
+    const config = makeConfig();
+    appDb.sqlite
+      .prepare('INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, created_at, failures) VALUES (?, ?, ?, ?, ?, 0)')
+      .run('s1', 'https://push.example/1', 'k', 'a', NOW.toISOString());
+    appDb.sqlite.prepare("UPDATE app_meta SET value = ? WHERE key = 'last_active_at'").run(NOW.toISOString());
+    writeSetting(appDb.sqlite, 'notifications', {
+      ...DEFAULT_NOTIFICATIONS,
+      morningEnabled: false,
+      eveningEnabled: false,
+      weeklyReviewEnabled: false,
+      deadlineEnabled: false,
+      sessionReminderEnabled: false,
+      returnEnabled: false,
+    });
+    const ctx = { tz: TZ, now: NOW };
+    const t = createTask(appDb.sqlite, { title: 'Вернуть', status: 'today', plannedDate: TODAY }, ctx);
+    deferTask(appDb.sqlite, t.id as string, { kind: 'hours', hours: 1 }, ctx);
+    const sent: any[] = [];
+    const deps = {
+      config,
+      sqlite: appDb.sqlite,
+      sendPush: async (p: any) => {
+        sent.push(p);
+        return { sent: 1, skipped: false };
+      },
+    };
+    const later = new Date(NOW.getTime() + 2 * 3600000);
+    await runSchedulerTick(deps, later);
+    expect(sent.some((p) => p.tag === 'deferred_return')).toBe(true);
+    const count = appDb.sqlite.prepare("SELECT COUNT(*) as c FROM notifications_log WHERE type = 'deferred_return'").get() as { c: number };
+    expect(count.c).toBe(1);
+    await runSchedulerTick(deps, later);
+    const count2 = appDb.sqlite.prepare("SELECT COUNT(*) as c FROM notifications_log WHERE type = 'deferred_return'").get() as { c: number };
+    expect(count2.c).toBe(1);
+    appDb.close();
+  });
+
   it('scheduler deduplicates notifications and respects max optional per day', async () => {
     const appDb = makeDb();
     const config = makeConfig();

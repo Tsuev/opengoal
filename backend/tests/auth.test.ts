@@ -106,6 +106,23 @@ describe('auth', () => {
     appDb.close();
   });
 
+  it('changing password hash revokes all existing sessions on next start', async () => {
+    const appDb = makeDb();
+    const hash1 = await hashPassword('first-password-1');
+    const config1 = makeConfig({ authUsername: 'owner', authPasswordHash: hash1 });
+    const app1 = await buildApp({ config: config1, appDb });
+    const res = await login(app1, 'first-password-1');
+    const token = res.cookies.find((c) => c.name === 'og_session')!.value;
+    await app1.close();
+    const hash2 = await hashPassword('second-password-2');
+    const config2 = makeConfig({ authUsername: 'owner', authPasswordHash: hash2 });
+    const app2 = await buildApp({ config: config2, appDb });
+    const me = await app2.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: `og_session=${token}` } });
+    expect(me.json().authenticated).toBe(false);
+    await app2.close();
+    appDb.close();
+  });
+
   it('supports multiple devices and session revocation', async () => {
     const { app, appDb } = await setup();
     const r1 = await login(app);
