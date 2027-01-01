@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { api } from '../lib/api';
+import { kvSet } from '../lib/idb';
+import { todayISO } from '../lib/format';
 
 export interface Task {
   id: string;
@@ -35,10 +37,52 @@ export interface Task {
 
 let tempCounter = 0;
 
+function parseQuickClient(text: string) {
+  let title = text.trim();
+  let priority: string | undefined;
+  let category: string | undefined;
+  let estimatedMinutes: number | undefined;
+  let plannedDate: string | null | undefined;
+  title = title.replace(/\s!p([0-3])(?=\s|$)/i, (_m, p) => {
+    priority = `p${p}`;
+    return '';
+  });
+  title = title.replace(/\s@([\p{L}\p{N}_-]+)/u, (_m, c) => {
+    category = c;
+    return '';
+  });
+  title = title.replace(/\s~(\d+)\s*(?:мин|м|m)?(?=\s|$)/i, (_m, n) => {
+    estimatedMinutes = Number(n);
+    return '';
+  });
+  const today = todayISO();
+  title = title.replace(/\s(завтра)(?=\s|$)/i, () => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    plannedDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return '';
+  });
+  title = title.replace(/\s(сегодня)(?=\s|$)/i, () => {
+    plannedDate = today;
+    return '';
+  });
+  if (/\s#входящие(?=\s|$)/i.test(title)) {
+    title = title.replace(/\s#входящие(?=\s|$)/i, '');
+    plannedDate = null;
+  }
+  title = title.replace(/\s+/g, ' ').trim();
+  const status = plannedDate ? (plannedDate === today ? 'today' : 'scheduled') : 'inbox';
+  return { title, priority, category, estimatedMinutes, plannedDate, status };
+}
+
 export const useTasksStore = defineStore('tasks', () => {
   const tasks = ref<Task[]>([]);
   const loaded = ref(false);
   const loading = ref(false);
+
+  function persist() {
+    void kvSet('cache:/api/tasks', { tasks: tasks.value });
+  }
 
   async function load(force = false) {
     if (loaded.value && !force) return;
@@ -47,6 +91,7 @@ export const useTasksStore = defineStore('tasks', () => {
       const data = await api.get<{ tasks: Task[] }>('/api/tasks');
       tasks.value = data.tasks;
       loaded.value = true;
+      persist();
     } finally {
       loading.value = false;
     }
@@ -57,6 +102,7 @@ export const useTasksStore = defineStore('tasks', () => {
       const data = await api.get<{ tasks: Task[] }>('/api/tasks');
       tasks.value = data.tasks;
       loaded.value = true;
+      persist();
     } catch {
       /* keep cached */
     }
@@ -66,15 +112,18 @@ export const useTasksStore = defineStore('tasks', () => {
     const idx = tasks.value.findIndex((t) => t.id === task.id);
     if (idx >= 0) tasks.value[idx] = task;
     else tasks.value.push(task);
+    persist();
   }
 
   function patchLocal(id: string, patch: Partial<Task>) {
     const idx = tasks.value.findIndex((t) => t.id === id);
     if (idx >= 0) tasks.value[idx] = { ...tasks.value[idx], ...patch, updated_at: new Date().toISOString() };
+    persist();
   }
 
   function removeLocal(id: string) {
     tasks.value = tasks.value.filter((t) => t.id !== id);
+    persist();
   }
 
   function makeLocal(input: any, status?: string): Task {
@@ -125,17 +174,31 @@ export const useTasksStore = defineStore('tasks', () => {
   }
 
   async function quickAdd(text: string) {
-    const res = await api.post<Task>('/api/tasks/quick', { text });
-    upsert(res);
+    const id = crypto.randomUUID();
+    const parsed = parseQuickClient(text);
+    const optimisticTask = makeLocal({ ...parsed, id, source: 'quick' }, parsed.status);
+    const res = await api.post<Task>('/api/tasks/quick', { text, id }, {
+      type: 'task.quick',
+      payload: { id, text },
+      optimistic: () => optimisticTask,
+    });
+    upsert(res && (res as any).id ? res : optimisticTask);
     return res;
+  }
+
+  function addLocal(input: Record<string, unknown>): Task {
+    const task = makeLocal(input, input.status as string | undefined);
+    upsert(task);
+    return task;
   }
 
   async function update(id: string, patch: Record<string, unknown>) {
     patchLocal(id, normalizePatch(patch) as Partial<Task>);
+    const optimistic = tasks.value.find((t) => t.id === id);
     const res = await api.patch<Task>(`/api/tasks/${id}`, patch, {
       type: 'task.update',
       payload: { id, patch },
-      optimistic: () => tasks.value.find((t) => t.id === id),
+      optimistic: () => optimistic,
     });
     if (res && !(res as any).offline && (res as any).id) upsert(res);
     return res;
@@ -143,10 +206,11 @@ export const useTasksStore = defineStore('tasks', () => {
 
   async function complete(id: string) {
     patchLocal(id, { status: 'done', completed_at: new Date().toISOString() });
+    const optimistic = tasks.value.find((t) => t.id === id);
     const res = await api.post<Task>(`/api/tasks/${id}/complete`, {}, {
       type: 'task.complete',
       payload: { id },
-      optimistic: () => tasks.value.find((t) => t.id === id),
+      optimistic: () => optimistic,
     });
     if (res && !(res as any).offline && (res as any).id) upsert(res);
     return res;
@@ -154,10 +218,11 @@ export const useTasksStore = defineStore('tasks', () => {
 
   async function uncomplete(id: string) {
     patchLocal(id, { status: 'today', completed_at: null });
+    const optimistic = tasks.value.find((t) => t.id === id);
     const res = await api.post<Task>(`/api/tasks/${id}/uncomplete`, {}, {
       type: 'task.uncomplete',
       payload: { id },
-      optimistic: () => tasks.value.find((t) => t.id === id),
+      optimistic: () => optimistic,
     });
     if (res && !(res as any).offline && (res as any).id) upsert(res);
     return res;
@@ -173,17 +238,37 @@ export const useTasksStore = defineStore('tasks', () => {
   }
 
   async function duplicate(id: string) {
-    const res = await api.post<Task>(`/api/tasks/${id}/duplicate`, {});
-    upsert(res);
+    const source = tasks.value.find((t) => t.id === id);
+    const newId = crypto.randomUUID();
+    const optimistic: Task | undefined = source
+      ? {
+          ...source,
+          id: newId,
+          title: `${source.title} (копия)`,
+          status: source.status === 'done' ? 'queued' : source.status,
+          completed_at: null,
+          timer_started_at: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }
+      : undefined;
+    if (optimistic) upsert(optimistic);
+    const res = await api.post<Task>(`/api/tasks/${id}/duplicate`, { newId }, {
+      type: 'task.duplicate',
+      payload: { id, newId },
+      optimistic: () => optimistic ?? ({} as Task),
+    });
+    if (res && !(res as any).offline && (res as any).id) upsert(res);
     return res;
   }
 
   async function defer(id: string, option: Record<string, unknown>) {
     patchLocal(id, { status: 'deferred', defer_count: (tasks.value.find((t) => t.id === id)?.defer_count ?? 0) + 1 });
+    const optimistic = tasks.value.find((t) => t.id === id);
     const res = await api.post<any>(`/api/tasks/${id}/defer`, { option }, {
       type: 'task.defer',
       payload: { id, option },
-      optimistic: () => ({ task: tasks.value.find((t) => t.id === id), suggestion: null }),
+      optimistic: () => ({ task: optimistic, suggestion: null }),
     });
     if (res?.task && !res.offline) {
       upsert(res.task);
@@ -193,37 +278,75 @@ export const useTasksStore = defineStore('tasks', () => {
   }
 
   async function returnTask(id: string) {
-    patchLocal(id, { status: 'queued', defer_until: null });
-    const res = await api.post<Task>(`/api/tasks/${id}/return`, {});
-    if (res) upsert(res);
+    patchLocal(id, { status: 'queued', defer_until: null, planned_date: null, planned_start: null, planned_end: null });
+    const optimistic = tasks.value.find((t) => t.id === id);
+    const res = await api.post<Task>(`/api/tasks/${id}/return`, {}, {
+      type: 'task.update',
+      payload: { id, patch: { status: 'queued', deferUntil: null, plannedDate: null, plannedStart: null, plannedEnd: null } },
+      optimistic: () => optimistic,
+    });
+    if (res && !(res as any).offline && (res as any).id) upsert(res);
     return res;
   }
 
   async function startTimer(id: string) {
     patchLocal(id, { status: 'in_progress', timer_started_at: new Date().toISOString() });
+    const optimistic = tasks.value.find((t) => t.id === id);
     const res = await api.post<Task>(`/api/tasks/${id}/timer/start`, {}, {
       type: 'task.timer.start',
       payload: { id },
-      optimistic: () => tasks.value.find((t) => t.id === id),
+      optimistic: () => optimistic,
     });
     if (res && !(res as any).offline && (res as any).id) upsert(res);
     return res;
   }
 
   async function stopTimer(id: string) {
+    const current = tasks.value.find((t) => t.id === id);
+    const elapsed = current?.timer_started_at
+      ? Math.max(0, Math.round((Date.now() - new Date(current.timer_started_at).getTime()) / 60000))
+      : 0;
+    patchLocal(id, {
+      status: current?.planned_date === todayISO() ? 'today' : 'queued',
+      timer_started_at: null,
+      actual_minutes: (current?.actual_minutes ?? 0) + elapsed,
+    });
+    const optimistic = tasks.value.find((t) => t.id === id);
     const res = await api.post<Task>(`/api/tasks/${id}/timer/stop`, {}, {
       type: 'task.timer.stop',
       payload: { id },
-      optimistic: () => tasks.value.find((t) => t.id === id),
+      optimistic: () => optimistic,
     });
     if (res && !(res as any).offline && (res as any).id) upsert(res);
     return res;
   }
 
   async function bulk(kind: string, ids: string[], payload?: Record<string, unknown>) {
-    const res = await api.post<{ tasks: Task[] }>('/api/tasks/bulk', { kind, ids, payload });
-    if (kind === 'delete') ids.forEach(removeLocal);
-    else for (const t of res.tasks ?? []) if (t && t.id) upsert(t);
+    const idSet = new Set(ids);
+    if (kind === 'delete') {
+      tasks.value = tasks.value.filter((t) => !idSet.has(t.id));
+    } else {
+      for (const t of tasks.value) {
+        if (!idSet.has(t.id)) continue;
+        if (kind === 'complete') Object.assign(t, { status: 'done', completed_at: new Date().toISOString() });
+        else if (kind === 'queue') Object.assign(t, { status: 'queued', planned_date: null });
+        else if (kind === 'today') Object.assign(t, { status: 'today', planned_date: todayISO() });
+        else if (kind === 'inbox') Object.assign(t, { status: 'inbox' });
+        else if (kind === 'defer') Object.assign(t, { status: 'deferred' });
+        else if (kind === 'update') Object.assign(t, normalizePatch((payload ?? {}) as Record<string, unknown>));
+        t.updated_at = new Date().toISOString();
+      }
+    }
+    persist();
+    const res = await api.post<{ tasks: Task[] }>('/api/tasks/bulk', { kind, ids, payload }, {
+      type: 'tasks.bulk',
+      payload: { kind, ids, payload },
+      optimistic: () => ({ tasks: tasks.value.filter((t) => idSet.has(t.id)) }),
+    });
+    if (res && !(res as any).offline) {
+      if (kind === 'delete') ids.forEach(removeLocal);
+      else for (const t of res.tasks ?? []) if (t && t.id) upsert(t);
+    }
     return res;
   }
 
@@ -257,6 +380,7 @@ export const useTasksStore = defineStore('tasks', () => {
     upsert,
     patchLocal,
     removeLocal,
+    addLocal,
   };
 });
 

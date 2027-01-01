@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { api } from '../lib/api';
+import { kvSet } from '../lib/idb';
 
 export interface Goal {
   id: string;
@@ -35,6 +36,10 @@ export const useGoalsStore = defineStore('goals', () => {
   const loaded = ref(false);
   const loading = ref(false);
 
+  function persist() {
+    void kvSet('cache:/api/goals', { goals: goals.value });
+  }
+
   async function load(force = false, includeArchived = false) {
     if (loaded.value && !force && !includeArchived) return;
     loading.value = true;
@@ -42,6 +47,7 @@ export const useGoalsStore = defineStore('goals', () => {
       const data = await api.get<{ goals: Goal[] }>(`/api/goals${includeArchived ? '?includeArchived=true' : ''}`);
       goals.value = data.goals;
       loaded.value = true;
+      persist();
     } finally {
       loading.value = false;
     }
@@ -51,6 +57,7 @@ export const useGoalsStore = defineStore('goals', () => {
     try {
       const data = await api.get<{ goals: Goal[] }>('/api/goals');
       goals.value = data.goals;
+      persist();
     } catch {
       /* offline */
     }
@@ -70,25 +77,36 @@ export const useGoalsStore = defineStore('goals', () => {
       optimistic: () => optimisticGoal,
     });
     goals.value.push(res && (res as any).id ? res : optimisticGoal);
+    persist();
     return res;
   }
 
   async function update(id: string, patch: Record<string, unknown>) {
+    const idx = goals.value.findIndex((g) => g.id === id);
+    if (idx >= 0) goals.value[idx] = { ...goals.value[idx], ...normalizeGoalPatch(patch) } as Goal;
+    persist();
+    const optimistic = goals.value.find((g) => g.id === id);
     const res = await api.patch<Goal>(`/api/goals/${id}`, patch, {
       type: 'goal.update',
       payload: { id, patch },
-      optimistic: () => goals.value.find((g) => g.id === id),
+      optimistic: () => optimistic,
     });
     if (res && !(res as any).offline) {
-      const idx = goals.value.findIndex((g) => g.id === id);
-      if (idx >= 0) goals.value[idx] = res;
+      const idx2 = goals.value.findIndex((g) => g.id === id);
+      if (idx2 >= 0) goals.value[idx2] = res;
+      persist();
     }
     return res;
   }
 
   async function remove(id: string) {
-    await api.delete(`/api/goals/${id}`);
     goals.value = goals.value.filter((g) => g.id !== id);
+    persist();
+    await api.delete(`/api/goals/${id}`, undefined, {
+      type: 'goal.delete',
+      payload: { id },
+      optimistic: () => ({ ok: true }),
+    });
   }
 
   async function detail(id: string) {
@@ -96,23 +114,79 @@ export const useGoalsStore = defineStore('goals', () => {
   }
 
   async function addMetric(id: string, value: number, note: string, recordedAt?: string) {
-    const res = await api.post<any>(`/api/goals/${id}/metrics`, { value, note, recordedAt });
-    const idx = goals.value.findIndex((g) => g.id === id);
-    if (idx >= 0 && res.goal) goals.value[idx] = { ...goals.value[idx], ...res.goal, progress: res.goal.progress };
+    const at = recordedAt ?? new Date().toISOString();
+    const optimisticGoal = goals.value.find((g) => g.id === id);
+    const optimistic = {
+      metric: { id: crypto.randomUUID(), goal_id: id, value, recorded_at: at, note },
+      goal: optimisticGoal ? { ...optimisticGoal, current_value: value } : null,
+    };
+    const res = await api.post<any>(`/api/goals/${id}/metrics`, { value, note, recordedAt: at }, {
+      type: 'goal.metric.add',
+      payload: { id, value, note, recordedAt: at },
+      optimistic: () => optimistic,
+    });
+    if (res && !res.offline && res.goal) {
+      const idx = goals.value.findIndex((g) => g.id === id);
+      if (idx >= 0) goals.value[idx] = { ...goals.value[idx], ...res.goal, progress: res.goal.progress };
+    } else if (optimisticGoal) {
+      optimisticGoal.current_value = value;
+    }
+    persist();
     return res;
   }
 
   async function addStage(id: string, input: { title: string; periodLabel?: string; dueDate?: string | null }) {
-    return api.post<any>(`/api/goals/${id}/stages`, input);
+    const stageId = crypto.randomUUID();
+    const optimistic = {
+      id: stageId,
+      goal_id: id,
+      title: input.title,
+      period_label: input.periodLabel ?? '',
+      due_date: input.dueDate ?? null,
+      status: 'planned',
+    };
+    const res = await api.post<any>(`/api/goals/${id}/stages`, { ...input, stageId }, {
+      type: 'goal.stage.add',
+      payload: { id, stageId, ...input },
+      optimistic: () => optimistic,
+    });
+    return res && !res.offline ? res : optimistic;
   }
 
   async function updateStage(id: string, stageId: string, patch: Record<string, unknown>) {
-    return api.patch<any>(`/api/goals/${id}/stages/${stageId}`, patch);
+    return api.patch<any>(
+      `/api/goals/${id}/stages/${stageId}`,
+      patch,
+      {
+        type: 'goal.stage.update',
+        payload: { goalId: id, stageId, patch },
+        optimistic: () => ({ id: stageId, goal_id: id, ...patch }),
+      },
+    );
   }
 
   async function deleteStage(id: string, stageId: string) {
-    return api.delete(`/api/goals/${id}/stages/${stageId}`);
+    return api.delete(`/api/goals/${id}/stages/${stageId}`, undefined, {
+      type: 'goal.stage.delete',
+      payload: { goalId: id, stageId },
+      optimistic: () => ({ ok: true }),
+    });
   }
 
   return { goals, loaded, loading, load, refresh, create, update, remove, detail, addMetric, addStage, updateStage, deleteStage };
 });
+
+function normalizeGoalPatch(patch: Record<string, unknown>): Record<string, unknown> {
+  const map: Record<string, string> = {
+    startValue: 'start_value',
+    currentValue: 'current_value',
+    targetValue: 'target_value',
+    startDate: 'start_date',
+    endDate: 'end_date',
+    parentId: 'parent_id',
+    sortOrder: 'sort_order',
+  };
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch)) out[map[k] ?? k] = v;
+  return out;
+}

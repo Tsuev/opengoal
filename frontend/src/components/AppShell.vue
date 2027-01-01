@@ -28,6 +28,7 @@ import { useAuthStore } from '../stores/auth';
 import { useTasksStore } from '../stores/tasks';
 import { useRecurringStore } from '../stores/recurring';
 import { useGoalsStore } from '../stores/goals';
+import { useIdeasStore } from '../stores/ideas';
 import { syncState, manualSync, flushOutbox, refreshPending } from '../lib/sync';
 import ModeSwitcher from './ModeSwitcher.vue';
 import RescueModal from './RescueModal.vue';
@@ -39,6 +40,7 @@ const auth = useAuthStore();
 const tasks = useTasksStore();
 const recurring = useRecurringStore();
 const goals = useGoalsStore();
+const ideas = useIdeasStore();
 
 const drawerOpen = ref(false);
 const profileOpen = ref(false);
@@ -87,7 +89,7 @@ function closeDrawer() {
 }
 
 async function onSynced() {
-  await Promise.all([app.load(), tasks.refresh(), recurring.refresh(), goals.refresh()]);
+  await Promise.all([app.load(), tasks.refresh(), recurring.refresh(), goals.refresh(), ideas.refresh()]);
   await refreshPending();
 }
 
@@ -116,7 +118,7 @@ onMounted(async () => {
   window.addEventListener('og:update-ready', onUpdateReady);
   await app.load();
   if (app.loaded) {
-    await Promise.all([tasks.load(), recurring.load(), goals.load()]);
+    await Promise.all([tasks.load(), recurring.load(), goals.load(), ideas.load()]);
     if (syncState.pending > 0) void flushOutbox();
   }
   try {
@@ -219,8 +221,7 @@ onUnmounted(() => {
       <div v-if="!syncState.online" class="banner warn banner-shell">
         <WifiOff :size="16" :stroke-width="1.5" style="margin-top: 2px" />
         <div class="flex-1">
-          Нет сети. Просмотр и изменения работают, <span v-if="syncState.pending">в очереди {{ syncState.pending }}</span>
-          <span v-else>изменения синхронизируются автоматически</span>.
+          Нет сети. Изменения сохраняются на устройстве<span v-if="syncState.pending"> (в очереди {{ syncState.pending }})</span> и отправятся на сервер автоматически при подключении.
         </div>
       </div>
       <div v-if="syncState.error" class="banner warn banner-shell">

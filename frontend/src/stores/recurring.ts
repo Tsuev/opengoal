@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { api } from '../lib/api';
+import { kvSet } from '../lib/idb';
 
 export interface RecurringSession {
   id: string;
@@ -50,6 +51,10 @@ export const useRecurringStore = defineStore('recurring', () => {
   const loaded = ref(false);
   const loading = ref(false);
 
+  function persist() {
+    void kvSet('cache:/api/recurring', { templates: templates.value, today: today.value });
+  }
+
   async function load(force = false) {
     if (loaded.value && !force) return;
     loading.value = true;
@@ -58,6 +63,7 @@ export const useRecurringStore = defineStore('recurring', () => {
       templates.value = data.templates;
       today.value = data.today;
       loaded.value = true;
+      persist();
     } finally {
       loading.value = false;
     }
@@ -68,36 +74,83 @@ export const useRecurringStore = defineStore('recurring', () => {
       const data = await api.get<{ templates: RecurringTemplate[]; today: string }>('/api/recurring');
       templates.value = data.templates;
       today.value = data.today;
+      persist();
     } catch {
       /* offline */
     }
   }
 
   async function create(input: Record<string, unknown>) {
-    const res = await api.post<any>('/api/recurring', input);
-    await refresh();
+    const id = (input.id as string) || crypto.randomUUID();
+    const newInput = { ...input, id };
+    const now = new Date().toISOString();
+    const optimistic: RecurringTemplate = {
+      id,
+      title: String(input.title ?? ''),
+      description: String(input.description ?? ''),
+      category: String(input.category ?? ''),
+      goal_id: (input.goalId as string) ?? null,
+      norm_type: String(input.normType ?? 'weekly'),
+      norm_count: Number(input.normCount ?? 1),
+      weekdays: (input.weekdays as number[]) ?? [],
+      interval_days: Number(input.intervalDays ?? 2),
+      target_minutes: Number(input.targetMinutes ?? 0),
+      min_minutes: Number(input.minMinutes ?? 15),
+      standard_minutes: Number(input.standardMinutes ?? 45),
+      active: input.active === false ? 0 : 1,
+      paused_until: (input.pausedUntil as string) ?? null,
+      mandatory: input.mandatory ? 1 : 0,
+      auto_distribute: input.autoDistribute === false ? 0 : 1,
+      currentPeriod: null,
+      sessions: [],
+      doneCount: 0,
+      history: [],
+    };
+    const res = await api.post<any>('/api/recurring', newInput, {
+      type: 'recurring.create',
+      payload: { template: newInput },
+      optimistic: () => optimistic,
+    });
+    if (res && !res.offline) await refresh();
+    else {
+      templates.value.push(optimistic);
+      persist();
+    }
     return res;
   }
 
   async function update(id: string, patch: Record<string, unknown>) {
-    const res = await api.patch<any>(`/api/recurring/${id}`, patch);
-    await refresh();
+    const idx = templates.value.findIndex((t) => t.id === id);
+    if (idx >= 0) {
+      const normalized = normalizeTemplatePatch(patch);
+      templates.value[idx] = { ...templates.value[idx], ...normalized } as RecurringTemplate;
+      persist();
+    }
+    const res = await api.patch<any>(`/api/recurring/${id}`, patch, {
+      type: 'recurring.update',
+      payload: { id, patch },
+      optimistic: () => templates.value.find((t) => t.id === id),
+    });
+    if (res && !res.offline) await refresh();
     return res;
   }
 
   async function remove(id: string) {
-    await api.delete(`/api/recurring/${id}`);
     templates.value = templates.value.filter((t) => t.id !== id);
+    persist();
+    await api.delete(`/api/recurring/${id}`, undefined, {
+      type: 'recurring.delete',
+      payload: { id },
+      optimistic: () => ({ ok: true }),
+    });
   }
 
   async function pause(id: string, until: string) {
-    await api.post(`/api/recurring/${id}/pause`, { until });
-    await refresh();
+    await update(id, { pausedUntil: until });
   }
 
   async function resume(id: string) {
-    await api.post(`/api/recurring/${id}/resume`, {});
-    await refresh();
+    await update(id, { pausedUntil: null });
   }
 
   function patchSessionLocal(sessionId: string, patch: Partial<RecurringSession>) {
@@ -109,6 +162,7 @@ export const useRecurringStore = defineStore('recurring', () => {
         break;
       }
     }
+    persist();
   }
 
   async function completeSession(sessionId: string, actualMinutes?: number, note = '') {
@@ -134,8 +188,14 @@ export const useRecurringStore = defineStore('recurring', () => {
   }
 
   async function uncompleteSession(sessionId: string) {
-    await api.post(`/api/recurring/sessions/${sessionId}/uncomplete`, {});
-    await refresh();
+    patchSessionLocal(sessionId, { status: 'planned', completed_at: null, actual_minutes: 0 });
+    const res = await api.post<any>(`/api/recurring/sessions/${sessionId}/uncomplete`, {}, {
+      type: 'session.uncomplete',
+      payload: { id: sessionId },
+      optimistic: () => ({ id: sessionId, status: 'planned' }),
+    });
+    if (res && !res.offline) await refresh();
+    return res;
   }
 
   return {
@@ -155,3 +215,23 @@ export const useRecurringStore = defineStore('recurring', () => {
     uncompleteSession,
   };
 });
+
+function normalizeTemplatePatch(patch: Record<string, unknown>): Record<string, unknown> {
+  const map: Record<string, string> = {
+    goalId: 'goal_id',
+    normType: 'norm_type',
+    normCount: 'norm_count',
+    intervalDays: 'interval_days',
+    targetMinutes: 'target_minutes',
+    minMinutes: 'min_minutes',
+    standardMinutes: 'standard_minutes',
+    pausedUntil: 'paused_until',
+    autoDistribute: 'auto_distribute',
+  };
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === 'mandatory' || k === 'active') out[k] = v ? 1 : 0;
+    else out[map[k] ?? k] = v;
+  }
+  return out;
+}

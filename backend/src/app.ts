@@ -399,11 +399,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post('/api/tasks/quick', async (req, reply) => {
     try {
-      const body = z.object({ text: z.string().min(1).max(500) }).parse(req.body);
+      const body = z.object({ text: z.string().min(1).max(500), id: z.string().min(1).optional() }).parse(req.body);
       const ctx = { tz: tzOf(), now: new Date() };
       const parsed = parseQuickAdd(body.text, ctx);
       if (!parsed.title) return sendError(reply, 400, 'EMPTY_TITLE', 'Введите название задачи');
-      const task = createTask(sqlite, { ...parsed, source: 'quick' }, ctx);
+      if (body.id && getTask(sqlite, body.id)) return reply.code(201).send(getTask(sqlite, body.id));
+      const task = createTask(sqlite, { ...parsed, id: body.id, source: 'quick' }, ctx);
       return reply.code(201).send(task);
     } catch (e) {
       return handleError(reply, e);
@@ -462,7 +463,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   app.post('/api/tasks/:id/duplicate', async (req, reply) => {
     try {
-      return reply.code(201).send(duplicateTask(sqlite, (req.params as any).id, { tz: tzOf(), now: new Date() }));
+      const body = (req.body ?? {}) as { newId?: string };
+      return reply.code(201).send(duplicateTask(sqlite, (req.params as any).id, { tz: tzOf(), now: new Date() }, body.newId));
     } catch (e) {
       return handleError(reply, e);
     }
@@ -748,7 +750,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   app.post('/api/recurring/sessions/:id/uncomplete', async (req, reply) => {
     try {
-      return uncompleteSession(sqlite, (req.params as any).id, new Date());
+      return uncompleteSession(sqlite, (req.params as any).id, new Date(), tzOf());
     } catch (e) {
       return handleError(reply, e);
     }
@@ -958,9 +960,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (existing) return existing;
       }
       const status = (req.body as any)?.status ?? 'inbox';
+      const taskId = (req.body as any)?.taskId;
       const task = createTask(
         sqlite,
         {
+          id: typeof taskId === 'string' && taskId ? taskId : undefined,
           title: idea.title,
           description: idea.description,
           category: idea.category,

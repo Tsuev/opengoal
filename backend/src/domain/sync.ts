@@ -1,12 +1,14 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { TaskInputSchema, TaskPatchSchema, GoalInputSchema, IdeaInputSchema } from './model.js';
+import { TaskInputSchema, TaskPatchSchema, GoalInputSchema, IdeaInputSchema, RecurringInputSchema } from './model.js';
 import {
+  bulkTasks,
   completeTask,
   createTask,
   deferTask,
   deleteTask,
   getTask,
+  parseQuickAdd,
   startTimer,
   stopTimer,
   uncompleteTask,
@@ -15,8 +17,17 @@ import {
   type Ctx,
   type DeferOption,
 } from './tasks.js';
-import { completeSession, skipSession } from './recurring.js';
-import { getGoal } from './goals.js';
+import {
+  completeSession,
+  createTemplate,
+  ensureAllCurrentPeriods,
+  getTemplate,
+  skipSession,
+  uncompleteSession,
+  updateTemplate,
+} from './recurring.js';
+import { getGoal, recordGoalMetric } from './goals.js';
+import { todayInTZ } from './dates.js';
 
 export interface SyncOp {
   opId: string;
@@ -34,7 +45,9 @@ export interface SyncResult {
 
 const ALLOWED_OP_TYPES = new Set([
   'task.create',
+  'task.quick',
   'task.update',
+  'tasks.bulk',
   'task.complete',
   'task.uncomplete',
   'task.delete',
@@ -44,17 +57,27 @@ const ALLOWED_OP_TYPES = new Set([
   'task.duplicate',
   'goal.create',
   'goal.update',
+  'goal.delete',
+  'goal.metric.add',
+  'goal.stage.add',
+  'goal.stage.update',
+  'goal.stage.delete',
   'idea.create',
   'idea.update',
   'idea.delete',
   'idea.convert',
   'session.complete',
   'session.skip',
+  'session.uncomplete',
+  'recurring.create',
+  'recurring.update',
+  'recurring.delete',
 ]);
 
 export function applySyncOps(sqlite: Database.Database, ops: SyncOp[], tz: string, now: Date = new Date()): SyncResult[] {
   const ctx: Ctx = { tz, now };
   const results: SyncResult[] = [];
+  const touched = new Set<string>();
   for (const op of ops) {
     if (!op?.opId || !ALLOWED_OP_TYPES.has(op.type)) {
       results.push({ opId: op?.opId ?? 'unknown', status: 'error', error: 'UNKNOWN_OPERATION' });
@@ -74,8 +97,12 @@ export function applySyncOps(sqlite: Database.Database, ops: SyncOp[], tz: strin
       continue;
     }
     try {
+      const keys = entityKeys(op);
       const run = sqlite.transaction((): SyncResult => {
-        const outcome = executeSyncOp(sqlite, op, ctx);
+        const outcome = executeSyncOp(sqlite, op, ctx, touched);
+        if (outcome.status === 'applied' || outcome.status === 'duplicate') {
+          for (const k of keys) touched.add(k);
+        }
         sqlite
           .prepare('INSERT INTO sync_operations (op_id, applied_at, result) VALUES (?, ?, ?)')
           .run(op.opId, now.toISOString(), JSON.stringify(outcome.data ?? {}).slice(0, 2000));
@@ -90,7 +117,33 @@ export function applySyncOps(sqlite: Database.Database, ops: SyncOp[], tz: strin
   return results;
 }
 
-function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx): SyncResult {
+function entityKeys(op: SyncOp): string[] {
+  const p = op.payload ?? {};
+  const keys: string[] = [];
+  const add = (kind: string, id: unknown) => {
+    if (typeof id === 'string' && id) keys.push(`${kind}:${id}`);
+  };
+  if (op.type.startsWith('task.') || op.type.startsWith('tasks.')) {
+    add('task', p.id);
+    add('task', (p.task as any)?.id);
+    if (Array.isArray(p.ids)) for (const id of p.ids) add('task', id);
+  } else if (op.type.startsWith('goal.')) {
+    add('goal', p.id);
+    add('goal', (p.goal as any)?.id);
+  } else if (op.type.startsWith('idea.')) {
+    add('idea', p.id);
+    add('idea', (p.idea as any)?.id);
+    add('task', p.taskId);
+  } else if (op.type.startsWith('session.')) {
+    add('session', p.id);
+  } else if (op.type.startsWith('recurring.')) {
+    add('recurring', p.id);
+    add('recurring', (p.template as any)?.id);
+  }
+  return keys;
+}
+
+function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx, touched: Set<string> = new Set()): SyncResult {
   const p = op.payload ?? {};
   switch (op.type) {
     case 'task.create': {
@@ -107,12 +160,29 @@ function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx): SyncRes
       const task = createTask(sqlite, { ...input, source: 'offline' }, ctx);
       return { opId: op.opId, status: 'applied', data: task };
     }
+    case 'task.quick': {
+      const id = (p.id as string) || uid();
+      const existing = getTask(sqlite, id);
+      if (existing) return { opId: op.opId, status: 'duplicate', data: existing };
+      const existsRow = sqlite.prepare('SELECT id FROM tasks WHERE id = ?').get(id);
+      if (existsRow) return { opId: op.opId, status: 'duplicate', data: null };
+      const parsed = parseQuickAdd(String(p.text ?? ''), ctx);
+      const task = createTask(sqlite, { ...parsed, id, source: 'quick' }, ctx);
+      return { opId: op.opId, status: 'applied', data: task };
+    }
+    case 'tasks.bulk': {
+      const kind = String(p.kind ?? '');
+      const ids = Array.isArray(p.ids) ? (p.ids as string[]) : [];
+      const payload = (p.payload ?? {}) as Record<string, unknown>;
+      const tasks = bulkTasks(sqlite, { kind, ids, payload }, ctx);
+      return { opId: op.opId, status: 'applied', data: tasks };
+    }
     case 'task.update': {
       const id = p.id as string;
       const server = getTask(sqlite, id);
       if (!server) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
       const patch = TaskPatchSchema.parse(p.patch ?? {});
-      if (op.clientUpdatedAt && (server.updated_at as string) > op.clientUpdatedAt) {
+      if (!touched.has(`task:${id}`) && op.clientUpdatedAt && (server.updated_at as string) > op.clientUpdatedAt) {
         return { opId: op.opId, status: 'conflict', data: server };
       }
       const task = updateTask(sqlite, id, patch, ctx);
@@ -148,11 +218,15 @@ function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx): SyncRes
     case 'task.duplicate': {
       const server = getTask(sqlite, p.id);
       if (!server) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
+      const newId = typeof p.newId === 'string' && p.newId ? p.newId : undefined;
+      if (newId && sqlite.prepare('SELECT id FROM tasks WHERE id = ?').get(newId)) {
+        return { opId: op.opId, status: 'duplicate', data: getTask(sqlite, newId) ?? null };
+      }
       const task = createTask(
         sqlite,
         {
           ...server,
-          id: p.newId ?? undefined,
+          id: newId,
           title: `${server.title} (копия)`,
           status: server.status === 'done' ? 'queued' : server.status,
           completedAt: null,
@@ -201,7 +275,7 @@ function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx): SyncRes
       const id = p.id as string;
       const server = getGoal(sqlite, id);
       if (!server) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
-      if (op.clientUpdatedAt && server.updated_at > op.clientUpdatedAt) {
+      if (!touched.has(`goal:${id}`) && op.clientUpdatedAt && server.updated_at > op.clientUpdatedAt) {
         return { opId: op.opId, status: 'conflict', data: server };
       }
       const patch = GoalInputSchema.partial().parse(p.patch ?? {});
@@ -234,6 +308,59 @@ function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx): SyncRes
       sqlite.prepare(`UPDATE goals SET ${sets.join(', ')} WHERE id = ?`).run(...params);
       return { opId: op.opId, status: 'applied', data: getGoal(sqlite, id) };
     }
+    case 'goal.delete': {
+      const id = p.id as string;
+      const existing = getGoal(sqlite, id);
+      if (!existing) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
+      const iso = (ctx.now ?? new Date()).toISOString();
+      sqlite.prepare('UPDATE goals SET deleted_at = ?, updated_at = ? WHERE id = ?').run(iso, iso, id);
+      return { opId: op.opId, status: 'applied', data: { ok: true } };
+    }
+    case 'goal.metric.add': {
+      const goal = getGoal(sqlite, p.id as string);
+      if (!goal) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
+      const value = Number(p.value);
+      if (!Number.isFinite(value)) return { opId: op.opId, status: 'error', error: 'INVALID_VALUE' };
+      const metric = recordGoalMetric(sqlite, goal.id, value, String(p.note ?? ''), String(p.recordedAt ?? (ctx.now ?? new Date()).toISOString()));
+      return { opId: op.opId, status: 'applied', data: { metric, goal: getGoal(sqlite, goal.id) } };
+    }
+    case 'goal.stage.add': {
+      const goal = getGoal(sqlite, p.id as string);
+      if (!goal) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
+      const stageId = (p.stageId as string) || uid();
+      if (sqlite.prepare('SELECT id FROM goal_stages WHERE id = ?').get(stageId)) {
+        return { opId: op.opId, status: 'duplicate', data: sqlite.prepare('SELECT * FROM goal_stages WHERE id = ?').get(stageId) };
+      }
+      const iso = (ctx.now ?? new Date()).toISOString();
+      const order =
+        ((sqlite.prepare('SELECT COALESCE(MAX(sort_order),0) as m FROM goal_stages WHERE goal_id = ?').get(goal.id) as { m: number }).m ?? 0) + 1;
+      sqlite
+        .prepare(
+          'INSERT INTO goal_stages (id, goal_id, title, period_label, due_date, status, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(stageId, goal.id, String(p.title ?? 'Этап'), String(p.periodLabel ?? ''), (p.dueDate as string | null) ?? null, String(p.status ?? 'planned'), order, iso, iso);
+      return { opId: op.opId, status: 'applied', data: sqlite.prepare('SELECT * FROM goal_stages WHERE id = ?').get(stageId) };
+    }
+    case 'goal.stage.update': {
+      const stage = sqlite.prepare('SELECT * FROM goal_stages WHERE id = ? AND goal_id = ?').get(p.stageId, p.goalId) as any;
+      if (!stage) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
+      const patch = (p.patch ?? {}) as any;
+      sqlite
+        .prepare('UPDATE goal_stages SET title = ?, period_label = ?, due_date = ?, status = ?, updated_at = ? WHERE id = ?')
+        .run(
+          patch.title ?? stage.title,
+          patch.periodLabel ?? stage.period_label,
+          patch.dueDate !== undefined ? patch.dueDate : stage.due_date,
+          patch.status ?? stage.status,
+          (ctx.now ?? new Date()).toISOString(),
+          p.stageId,
+        );
+      return { opId: op.opId, status: 'applied', data: sqlite.prepare('SELECT * FROM goal_stages WHERE id = ?').get(p.stageId) };
+    }
+    case 'goal.stage.delete': {
+      sqlite.prepare('DELETE FROM goal_stages WHERE id = ? AND goal_id = ?').run(p.stageId, p.goalId);
+      return { opId: op.opId, status: 'applied', data: { ok: true } };
+    }
     case 'idea.create': {
       const input = IdeaInputSchema.parse(p.idea ?? p);
       const id = input.id ?? uid();
@@ -251,7 +378,7 @@ function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx): SyncRes
       const id = p.id as string;
       const existing = sqlite.prepare('SELECT * FROM ideas WHERE id = ? AND deleted_at IS NULL').get(id) as any;
       if (!existing) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
-      if (op.clientUpdatedAt && existing.updated_at > op.clientUpdatedAt) {
+      if (!touched.has(`idea:${id}`) && op.clientUpdatedAt && existing.updated_at > op.clientUpdatedAt) {
         return { opId: op.opId, status: 'conflict', data: existing };
       }
       const iso = (ctx.now ?? new Date()).toISOString();
@@ -272,9 +399,25 @@ function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx): SyncRes
       if (existing.converted_task_id) {
         return { opId: op.opId, status: 'duplicate', data: getTask(sqlite, existing.converted_task_id) };
       }
+      const taskId = typeof p.taskId === 'string' && p.taskId ? p.taskId : undefined;
+      if (taskId && getTask(sqlite, taskId)) {
+        sqlite
+          .prepare('UPDATE ideas SET converted_task_id = ?, updated_at = ? WHERE id = ?')
+          .run(taskId, (ctx.now ?? new Date()).toISOString(), existing.id);
+        return { opId: op.opId, status: 'applied', data: getTask(sqlite, taskId) };
+      }
+      const status = p.status === 'today' ? 'today' : 'inbox';
       const task = createTask(
         sqlite,
-        { title: existing.title, description: existing.description, category: existing.category, status: 'inbox', source: 'idea' },
+        {
+          id: taskId,
+          title: existing.title,
+          description: existing.description,
+          category: existing.category,
+          status,
+          plannedDate: status === 'today' ? todayInTZ(ctx.tz, ctx.now ?? new Date()) : null,
+          source: 'idea',
+        },
         ctx,
       );
       sqlite
@@ -292,6 +435,33 @@ function executeSyncOp(sqlite: Database.Database, op: SyncOp, ctx: Ctx): SyncRes
     case 'session.skip': {
       const session = skipSession(sqlite, p.id, ctx.now ?? new Date());
       return { opId: op.opId, status: 'applied', data: session };
+    }
+    case 'session.uncomplete': {
+      const session = uncompleteSession(sqlite, p.id, ctx.now ?? new Date(), ctx.tz);
+      return { opId: op.opId, status: 'applied', data: session };
+    }
+    case 'recurring.create': {
+      const input = RecurringInputSchema.parse(p.template ?? p);
+      if (input.id && sqlite.prepare('SELECT id FROM recurring_templates WHERE id = ?').get(input.id)) {
+        return { opId: op.opId, status: 'duplicate', data: getTemplate(sqlite, input.id) ?? null };
+      }
+      const template = createTemplate(sqlite, input, ctx.now ?? new Date());
+      ensureAllCurrentPeriods(sqlite, ctx.tz, ctx.now ?? new Date());
+      return { opId: op.opId, status: 'applied', data: getTemplate(sqlite, template.id) };
+    }
+    case 'recurring.update': {
+      const patch = RecurringInputSchema.partial().parse(p.patch ?? {});
+      const template = updateTemplate(sqlite, p.id as string, patch, ctx.now ?? new Date(), ctx.tz);
+      return { opId: op.opId, status: 'applied', data: template };
+    }
+    case 'recurring.delete': {
+      const id = p.id as string;
+      const existing = getTemplate(sqlite, id);
+      if (!existing) return { opId: op.opId, status: 'error', error: 'NOT_FOUND' };
+      const iso = (ctx.now ?? new Date()).toISOString();
+      sqlite.prepare('UPDATE recurring_templates SET archived_at = ?, updated_at = ? WHERE id = ?').run(iso, iso, id);
+      sqlite.prepare("UPDATE recurring_sessions SET status = 'cancelled', updated_at = ? WHERE template_id = ? AND status = 'planned'").run(iso, id);
+      return { opId: op.opId, status: 'applied', data: { ok: true } };
     }
     default:
       return { opId: op.opId, status: 'error', error: 'UNKNOWN_OPERATION' };

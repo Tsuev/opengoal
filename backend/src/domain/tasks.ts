@@ -327,12 +327,16 @@ export function deleteTask(sqlite: Database.Database, id: string, ctx: Ctx) {
   return { ok: true };
 }
 
-export function duplicateTask(sqlite: Database.Database, id: string, ctx: Ctx) {
+export function duplicateTask(sqlite: Database.Database, id: string, ctx: Ctx, newId?: string) {
   const existing = getTask(sqlite, id);
   if (!existing) throw new Error('NOT_FOUND');
+  if (newId && sqlite.prepare('SELECT id FROM tasks WHERE id = ?').get(newId)) {
+    return getTask(sqlite, newId)!;
+  }
   return createTask(
     sqlite,
     {
+      id: newId,
       title: `${existing.title} (копия)`,
       description: existing.description,
       goalId: existing.goal_id,

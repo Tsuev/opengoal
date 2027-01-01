@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { api } from '../lib/api';
+import { kvSet } from '../lib/idb';
+import { useTasksStore } from './tasks';
 
 export interface Idea {
   id: string;
@@ -16,12 +18,17 @@ export const useIdeasStore = defineStore('ideas', () => {
   const ideas = ref<Idea[]>([]);
   const loaded = ref(false);
 
+  function persist() {
+    void kvSet('cache:/api/ideas', { ideas: ideas.value });
+  }
+
   async function load(force = false) {
     if (loaded.value && !force) return;
     try {
       const data = await api.get<{ ideas: Idea[] }>('/api/ideas');
       ideas.value = data.ideas;
       loaded.value = true;
+      persist();
     } catch {
       /* offline */
     }
@@ -40,35 +47,63 @@ export const useIdeasStore = defineStore('ideas', () => {
       optimistic: () => optimisticIdea,
     });
     ideas.value.unshift(res && (res as any).id ? res : optimisticIdea);
+    persist();
     return res;
   }
 
   async function update(id: string, patch: Record<string, unknown>) {
+    const optimistic = { ...ideas.value.find((i) => i.id === id), ...patch } as Idea;
     const res = await api.patch<Idea>(`/api/ideas/${id}`, patch, {
       type: 'idea.update',
       payload: { id, patch },
-      optimistic: () => ({ ...ideas.value.find((i) => i.id === id), ...patch }) as Idea,
+      optimistic: () => optimistic,
     });
     if (res && !(res as any).offline) {
       const idx = ideas.value.findIndex((i) => i.id === id);
       if (idx >= 0) ideas.value[idx] = res;
+    } else {
+      const idx = ideas.value.findIndex((i) => i.id === id);
+      if (idx >= 0) ideas.value[idx] = optimistic;
     }
+    persist();
     return res;
   }
 
   async function remove(id: string) {
+    ideas.value = ideas.value.filter((i) => i.id !== id);
+    persist();
     await api.delete(`/api/ideas/${id}`, undefined, {
       type: 'idea.delete',
       payload: { id },
       optimistic: () => ({ ok: true }),
     });
-    ideas.value = ideas.value.filter((i) => i.id !== id);
   }
 
   async function convert(id: string, status = 'inbox') {
-    const task = await api.post<any>(`/api/ideas/${id}/convert`, { status });
+    const idea = ideas.value.find((i) => i.id === id);
+    const taskId = crypto.randomUUID();
+    const tasksStore = useTasksStore();
+    const optimisticTask = tasksStore.addLocal({
+      id: taskId,
+      title: idea?.title ?? 'Идея',
+      description: idea?.description ?? '',
+      category: idea?.category ?? '',
+      status,
+      plannedDate: status === 'today' ? new Date().toISOString().slice(0, 10) : null,
+      source: 'idea',
+    });
+    const task = await api.post<any>(`/api/ideas/${id}/convert`, { status, taskId }, {
+      type: 'idea.convert',
+      payload: { id, status, taskId },
+      optimistic: () => optimisticTask,
+    });
     const idx = ideas.value.findIndex((i) => i.id === id);
-    if (idx >= 0) ideas.value[idx] = { ...ideas.value[idx], converted_task_id: task.id };
+    if (idx >= 0) ideas.value[idx] = { ...ideas.value[idx], converted_task_id: task?.id ?? taskId };
+    persist();
+    if (task && !task.offline && task.id && task.id !== taskId) {
+      tasksStore.removeLocal(taskId);
+      tasksStore.upsert(task);
+    }
     return task;
   }
 

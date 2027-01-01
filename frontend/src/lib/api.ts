@@ -87,7 +87,7 @@ export async function apiSend<T>(method: string, url: string, body?: unknown, of
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false && offline) {
     await enqueue(offline);
-    return (offline.optimistic ? offline.optimistic() : { offline: true }) as T;
+    return markOffline(offline.optimistic ? offline.optimistic() : { offline: true }) as T;
   }
   try {
     const res = await fetch(url, {
@@ -100,10 +100,24 @@ export async function apiSend<T>(method: string, url: string, body?: unknown, of
   } catch (e) {
     if (networkError(e) && offline) {
       await enqueue(offline);
-      return (offline.optimistic ? offline.optimistic() : { offline: true }) as T;
+      return markOffline(offline.optimistic ? offline.optimistic() : { offline: true }) as T;
+    }
+    if (networkError(e)) {
+      throw new ApiError(0, 'OFFLINE', 'Нет соединения с сервером. Действие станет доступно после подключения к интернету.');
     }
     throw e;
   }
+}
+
+function markOffline<T>(result: T): T {
+  if (result && typeof result === 'object') {
+    try {
+      Object.defineProperty(result as object, 'offline', { value: true, enumerable: false, configurable: true });
+    } catch {
+      /* ignore */
+    }
+  }
+  return result;
 }
 
 async function enqueue(offline: MutationOffline) {

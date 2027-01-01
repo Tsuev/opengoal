@@ -548,10 +548,10 @@ export function skipSession(sqlite: Database.Database, sessionId: string, now: D
   return sqlite.prepare('SELECT * FROM recurring_sessions WHERE id = ?').get(sessionId) as SessionRow;
 }
 
-export function uncompleteSession(sqlite: Database.Database, sessionId: string, now: Date) {
+export function uncompleteSession(sqlite: Database.Database, sessionId: string, now: Date, tz = 'Europe/Moscow') {
   const s = sqlite.prepare('SELECT * FROM recurring_sessions WHERE id = ?').get(sessionId) as SessionRow | undefined;
   if (!s) throw new Error('NOT_FOUND');
-  const status = s.planned_date < todayInTZ('Europe/Moscow', now) ? 'missed' : 'planned';
+  const status = s.planned_date < todayInTZ(tz, now) ? 'missed' : 'planned';
   sqlite
     .prepare('UPDATE recurring_sessions SET status = ?, actual_minutes = 0, completed_at = NULL, updated_at = ? WHERE id = ?')
     .run(status, now.toISOString(), sessionId);
