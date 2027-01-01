@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { api, apiGet, setCsrfToken } from '../lib/api';
+import { kvSet } from '../lib/idb';
 
 export const useAuthStore = defineStore('auth', () => {
   const authenticated = ref(false);
@@ -10,7 +11,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function check() {
     try {
-      const data = await apiGet<{ authenticated: boolean; username?: string; csrfToken?: string }>('/api/auth/me', { cache: false });
+      const data = await apiGet<{ authenticated: boolean; username?: string; csrfToken?: string }>('/api/auth/me');
       authenticated.value = data.authenticated;
       username.value = data.username ?? '';
       if (data.csrfToken) setCsrfToken(data.csrfToken);
@@ -46,10 +47,12 @@ export const useAuthStore = defineStore('auth', () => {
     authenticated.value = false;
     username.value = '';
     setCsrfToken('');
+    void kvSet('cache:/api/auth/me', { authenticated: false });
   }
 
   function forceLogout() {
     authenticated.value = false;
+    void kvSet('cache:/api/auth/me', { authenticated: false });
   }
 
   return { authenticated, username, checked, loading, check, login, logout, forceLogout };

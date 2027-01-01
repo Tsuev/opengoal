@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import AppModal from './AppModal.vue';
 import { useGoalsStore, type Goal } from '../stores/goals';
 import { GOAL_TYPE_LABELS, GOAL_STATUS_LABELS, PRIORITY_LABELS } from '../lib/format';
+
+const parentOptions = computed(() => store.goals.filter((g) => g.id !== props.goal?.id && !g.parent_id));
 
 const props = defineProps<{ goal?: Goal | null }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>();
@@ -23,6 +25,7 @@ const form = reactive({
   startDate: props.goal?.start_date ?? '',
   endDate: props.goal?.end_date ?? '',
   status: props.goal?.status ?? 'active',
+  parentId: props.goal?.parent_id ?? '',
 });
 
 async function save() {
@@ -46,6 +49,7 @@ async function save() {
     startDate: form.startDate || null,
     endDate: form.endDate || null,
     status: form.status,
+    parentId: form.parentId || null,
   };
   try {
     if (props.goal) await store.update(props.goal.id, payload);
@@ -109,6 +113,13 @@ async function save() {
         <div class="field">
           <label for="goal-unit">Единица измерения</label>
           <input id="goal-unit" v-model="form.unit" class="input" placeholder="кг, ₽, клиентов" />
+        </div>
+        <div class="field">
+          <label for="goal-parent">Родительская цель</label>
+          <select id="goal-parent" v-model="form.parentId" class="select">
+            <option value="">Нет</option>
+            <option v-for="g in parentOptions" :key="g.id" :value="g.id">{{ g.title }}</option>
+          </select>
         </div>
         <div class="field">
           <label for="goal-start">Дата начала</label>

@@ -193,8 +193,11 @@ export function computeGoalWithRelations(sqlite: Database.Database, goal: GoalRo
   const metrics = sqlite
     .prepare('SELECT * FROM goal_metrics WHERE goal_id = ? ORDER BY recorded_at DESC LIMIT 100')
     .all(goal.id);
+  const habits = sqlite
+    .prepare('SELECT id, title, norm_type, norm_count, standard_minutes, paused_until FROM recurring_templates WHERE goal_id = ? AND archived_at IS NULL ORDER BY created_at')
+    .all(goal.id);
   const progress = goalProgress(sqlite, goal);
-  return { ...goal, stages, subgoals, tasks, metrics, progress };
+  return { ...goal, stages, subgoals, tasks, metrics, habits, progress };
 }
 
 export function recordGoalMetric(

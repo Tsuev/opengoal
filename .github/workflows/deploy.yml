@@ -81,14 +81,24 @@ jobs:
             82.202.156.136) HOST_KEY_LINE="$(cat infrastructure/known_hosts)";;
             *) echo 'No trusted host key pinned for this DEPLOY_IP' >&2; exit 1;;
           esac
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq sshpass
           install -d -m 700 "$HOME/.ssh"
           printf '%s\n' "$HOST_KEY_LINE" > "$HOME/.ssh/opengoal_known_hosts"
           chmod 600 "$HOME/.ssh/opengoal_known_hosts"
           SSH_OPTS=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/opengoal_known_hosts" -o ConnectTimeout=20)
-          export SSHPASS="$DEPLOY_PASSWORD"
-          sshpass -e ssh "${SSH_OPTS[@]}" "$DEPLOY_USER@$DEPLOY_IP" "mkdir -p /var/www/opengoal/incoming"
-          sshpass -e scp "${SSH_OPTS[@]}" opengoal-release.tar.gz "$DEPLOY_USER@$DEPLOY_IP:/var/www/opengoal/incoming/$RELEASE_SHA.tar.gz"
-          sshpass -e ssh "${SSH_OPTS[@]}" "$DEPLOY_USER@$DEPLOY_IP" "bash -s -- '$RELEASE_SHA'" < infrastructure/scripts/activate-release.sh
+          if printf '%s' "$DEPLOY_PASSWORD" | grep -q 'PRIVATE KEY'; then
+            # DEPLOY_PASSWORD holds the pinned deploy private key (password auth is disabled on the server).
+            printf '%s\n' "$DEPLOY_PASSWORD" > "$HOME/.ssh/opengoal_key"
+            chmod 600 "$HOME/.ssh/opengoal_key"
+            SSH_CMD=(ssh -i "$HOME/.ssh/opengoal_key" -o IdentitiesOnly=yes "${SSH_OPTS[@]}")
+            SCP_CMD=(scp -i "$HOME/.ssh/opengoal_key" -o IdentitiesOnly=yes "${SSH_OPTS[@]}")
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq sshpass
+            export SSHPASS="$DEPLOY_PASSWORD"
+            SSH_CMD=(sshpass -e ssh "${SSH_OPTS[@]}")
+            SCP_CMD=(sshpass -e scp "${SSH_OPTS[@]}")
+          fi
+          "${SSH_CMD[@]}" "$DEPLOY_USER@$DEPLOY_IP" "mkdir -p /var/www/opengoal/incoming"
+          "${SCP_CMD[@]}" opengoal-release.tar.gz "$DEPLOY_USER@$DEPLOY_IP:/var/www/opengoal/incoming/$RELEASE_SHA.tar.gz"
+          "${SSH_CMD[@]}" "$DEPLOY_USER@$DEPLOY_IP" "bash -s -- '$RELEASE_SHA'" < infrastructure/scripts/activate-release.sh
           rm -f opengoal-release.tar.gz

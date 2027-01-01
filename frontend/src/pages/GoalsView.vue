@@ -243,6 +243,14 @@ function forecastChip(status: string) {
           </div>
         </section>
 
+        <section v-if="detail.habits?.length" class="card card-tight">
+          <div class="card-title mb-8">Связанные регулярные занятия</div>
+          <div v-for="h in detail.habits" :key="h.id" class="row-between small">
+            <span>{{ h.title }}</span>
+            <span class="mono muted">{{ h.norm_count }} в {{ h.norm_type === 'monthly' ? 'месяц' : 'неделю' }} · {{ h.standard_minutes }} мин</span>
+          </div>
+        </section>
+
         <section v-if="detail.subgoals?.length" class="card card-tight">
           <div class="card-title mb-8">Подцели</div>
           <div v-for="sg in detail.subgoals" :key="sg.id" class="small">{{ sg.title }}</div>

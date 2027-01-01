@@ -201,6 +201,18 @@ export function ensureSessionsForPeriod(
   );
   candidates = candidates.filter((d) => !usedDates.has(d));
   if (candidates.length === 0) return existing;
+  const planning = readSetting(sqlite, 'planning', DEFAULT_PLANNING);
+  const explicitDays = (() => {
+    try {
+      return JSON.parse(template.weekdays || '[]') as number[];
+    } catch {
+      return [];
+    }
+  })();
+  if ((planning.minFreeDaysPerWeek ?? 1) > 0 && template.norm_type === 'weekly' && !explicitDays.includes(6)) {
+    const withoutSunday = candidates.filter((d) => weekdayIndex(d) !== 6);
+    if (withoutSunday.length >= needed) candidates = withoutSunday;
+  }
 
   // Auto-distribute: pick lowest-load days, keeping them spaced out.
   const scored = candidates.map((date) => ({
@@ -227,7 +239,6 @@ export function ensureSessionsForPeriod(
     }
   }
   chosen.sort();
-  const planning = readSetting(sqlite, 'planning', DEFAULT_PLANNING);
   const duration = template.standard_minutes || Math.round((template.target_minutes || 45) / Math.max(1, template.norm_count));
   const created: SessionRow[] = [];
   for (const date of chosen) {

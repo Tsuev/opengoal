@@ -2,7 +2,8 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import cookie from '@fastify/cookie';
 import { z } from 'zod';
 import type { AppDb } from './db.js';
-import { readSetting, writeSetting, DEFAULT_PLANNING, DEFAULT_NOTIFICATIONS, DEFAULT_AI_LIMITS } from './db.js';
+import { readSetting, writeSetting, DEFAULT_PLANNING, DEFAULT_NOTIFICATIONS, DEFAULT_AI_LIMITS, getMeta, setMeta } from './db.js';
+import { createHash } from 'node:crypto';
 import type { AppConfig } from './config.js';
 import { getLogger } from './logger.js';
 import {
@@ -77,7 +78,7 @@ import {
   modeHistory,
   updateMode,
 } from './domain/modes.js';
-import { autoPlan, capacityOverview, getPlanning, todayCapacity } from './domain/planner.js';
+import { autoPlan, capacityOverview, getPlanning, plannedCapacity, todayCapacity } from './domain/planner.js';
 import { applyRescue, previewRescue, undoLastRescue, type RescueRequest } from './domain/rescue.js';
 import { calendarActivity, computePeriodStats, weeklyEfficiencyCheck } from './domain/stats.js';
 import { seedInitialData, seedStatus } from './domain/seed.js';
@@ -117,6 +118,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024 });
   await app.register(cookie);
   const logger = getLogger();
+
+  // Changing the password hash in server .env invalidates all existing sessions on restart.
+  if (config.authPasswordHash) {
+    const fingerprint = createHash('sha256').update(config.authPasswordHash).digest('hex').slice(0, 16);
+    const stored = getMeta(sqlite, 'auth_hash_fingerprint');
+    if (stored && stored !== fingerprint) {
+      sqlite.prepare('DELETE FROM sessions').run();
+    }
+    setMeta(sqlite, 'auth_hash_fingerprint', fingerprint);
+  }
 
   const secureCookies = config.nodeEnv === 'production';
   const setSessionCookies = (reply: FastifyReply, token: string, csrfToken: string) => {
@@ -976,22 +987,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const stats = computePeriodStats(sqlite, weekStart, weekEnd, tz);
     const review = sqlite.prepare('SELECT * FROM weekly_reviews WHERE week_start = ?').get(weekStart) ?? null;
     const nextWeekStart = addDays(weekStart, 7);
-    const capacityNext = capacityOverview(sqlite, tz, new Date()).week.map((d) => d.capacityMinutes);
-    void capacityNext;
-    const nextCap = sqlite
-      ? (getPlanning(sqlite) &&
-          ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((k) => {
-            const day = getPlanning(sqlite).days[k];
-            return day?.available ? day : null;
-          }))
-      : [];
+    const planning = getPlanning(sqlite);
+    let availableNextWeekMinutes = 0;
+    for (let i = 0; i < 7; i++) availableNextWeekMinutes += plannedCapacity(planning, addDays(nextWeekStart, i));
     return {
       weekStart,
       weekEnd,
       nextWeekStart,
       stats,
       review,
-      availableNextWeek: nextCap.length,
+      availableNextWeekMinutes,
       suggestions: stats.planCompletionPercent !== null && stats.planCompletionPercent < 70 ? ['Снизить недельные нормы или включить облегчённый режим'] : [],
     };
   });
