@@ -169,7 +169,7 @@ const calendarYears = computed(() => {
           </div>
         </div>
 
-        <div class="gap-grid grid" style="grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); align-items: start">
+        <div class="grid grid-main-side">
           <section class="card">
             <div class="card-head">
               <div>

@@ -183,7 +183,8 @@ onUnmounted(() => {
         <span class="topbar-spacer" />
         <ModeSwitcher />
         <button
-          class="btn btn-secondary btn-sm"
+          class="btn btn-secondary btn-sm sync-btn"
+          :aria-label="syncState.error || (syncState.online ? 'Синхронизировать' : 'Офлайн-режим')"
           :title="syncState.error || (syncState.online ? 'Синхронизировать' : 'Офлайн-режим')"
           @click="refreshAll"
         >
@@ -195,9 +196,9 @@ onUnmounted(() => {
             <template v-else>Синхронизировано</template>
           </span>
         </button>
-        <button class="btn btn-sm" @click="rescueOpen = true">Не успеваю</button>
+        <button class="btn btn-sm rescue-btn" @click="rescueOpen = true">Не успеваю</button>
         <div class="menu-wrap">
-          <button class="btn-icon" aria-label="Профиль" aria-haspopup="menu" @click="profileOpen = !profileOpen">
+          <button class="btn-icon profile-btn" aria-label="Профиль" aria-haspopup="menu" @click="profileOpen = !profileOpen">
             <CircleUser :size="20" :stroke-width="1.5" />
           </button>
           <div v-if="profileOpen" class="popover" role="menu" @mouseleave="profileOpen = false">

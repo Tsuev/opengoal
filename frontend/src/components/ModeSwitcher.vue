@@ -1,4 +1,5 @@
 <script setup lang="ts">
+// Mobile topbar keeps the mode name compact so it fits without horizontal scroll.
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { ChevronDown, Check } from 'lucide-vue-next';
 import { useAppStore } from '../stores/app';
@@ -28,13 +29,14 @@ async function select(id: string) {
 
 <template>
   <div class="menu-wrap" ref="root">
-    <button class="btn btn-secondary btn-sm" aria-haspopup="menu" :aria-expanded="open" @click="toggle">
+    <button class="btn btn-secondary btn-sm mode-button" aria-haspopup="menu" :aria-expanded="open" @click="toggle">
       <span class="dot" :class="current?.id === 'crisis' ? 'red' : current?.id === 'loaded' ? 'warn' : 'green'" />
-      Режим: {{ current?.name ?? '—' }}
-      <span v-if="untilLabel" class="mono muted" style="font-size: 11px">до {{ untilLabel.slice(5) }}</span>
+      <span class="hide-mobile">Режим:&nbsp;</span>
+      <span class="mode-name">{{ current?.name ?? '—' }}</span>
+      <span v-if="untilLabel" class="mono muted hide-mobile" style="font-size: 11px">до {{ untilLabel.slice(5) }}</span>
       <ChevronDown :size="14" :stroke-width="1.5" />
     </button>
-    <div v-if="open" class="popover" style="min-width: 260px; padding: 8px" role="menu">
+    <div v-if="open" class="popover mode-popover" style="min-width: 260px; padding: 8px" role="menu">
       <div class="small muted" style="padding: 4px 8px 8px">Режим нагрузки</div>
       <button v-for="m in app.modes" :key="m.id" @click="select(m.id)">
         <Check :size="14" :stroke-width="1.5" :style="{ opacity: m.id === current?.id ? 1 : 0 }" />

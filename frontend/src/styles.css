@@ -45,6 +45,20 @@ body,
   background: var(--bg);
 }
 
+html,
+body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
+#app {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   background: var(--bg);
   color: var(--text);
@@ -146,6 +160,8 @@ button {
   grid-template-columns: 240px minmax(0, 1fr);
   min-height: 100vh;
   min-height: 100dvh;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 .sidebar {
@@ -242,8 +258,10 @@ button {
 
 .main-area {
   min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
 }
 
 .topbar {
@@ -264,6 +282,10 @@ button {
   font-size: 14px;
   font-weight: 500;
   color: var(--text-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topbar-spacer {
@@ -293,6 +315,12 @@ button {
   gap: 16px;
   flex-wrap: wrap;
   margin-bottom: 24px;
+  min-width: 0;
+}
+
+.page-head > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .page-head .lede {
@@ -535,6 +563,7 @@ button {
 .select,
 .textarea {
   width: 100%;
+  min-width: 0;
   min-height: 38px;
   padding: 8px 12px;
   background: var(--raised);
@@ -969,6 +998,27 @@ button {
 }
 
 /* Popover menu */
+.topbar .menu-wrap {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.mode-button {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  flex-shrink: 1;
+}
+
+.mode-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .menu-wrap {
   position: relative;
 }
@@ -1626,7 +1676,30 @@ button {
     display: inline-flex;
   }
   .topbar {
-    height: calc(52px + var(--safe-top));
+    height: calc(48px + var(--safe-top));
+    gap: 6px;
+    padding-left: calc(12px + var(--safe-left));
+    padding-right: calc(12px + var(--safe-right));
+  }
+  .topbar-title {
+    display: none;
+  }
+  .topbar .btn {
+    padding-left: 9px;
+    padding-right: 9px;
+  }
+  .mode-popover {
+    left: 0;
+    right: auto;
+    width: min(280px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+    min-width: 0;
+  }
+  .mode-name {
+    max-width: 90px;
+  }
+  .rescue-btn {
+    padding-left: 9px;
+    padding-right: 9px;
   }
   .settings-layout {
     grid-template-columns: 1fr;
@@ -1642,6 +1715,12 @@ button {
 }
 
 @media (max-width: 720px) {
+  .topbar {
+    gap: 4px;
+  }
+  .mode-name {
+    max-width: 82px;
+  }
   .grid-2,
   .grid-3,
   .grid-4,
@@ -1683,6 +1762,16 @@ button {
   }
   .list-row {
     padding: 12px;
+  }
+}
+
+@media (max-width: 370px) {
+  .topbar .sync-btn {
+    display: none;
+  }
+  .topbar .btn {
+    padding-left: 7px;
+    padding-right: 7px;
   }
 }
 
