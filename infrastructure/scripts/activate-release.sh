@@ -2,7 +2,7 @@
 # Activates an uploaded OpenGoal release on the server.
 # Runs as the deploy user; never touches shared/.env, shared/opengoal.sqlite or logs.
 set -euo pipefail
-umask 0007
+umask 0002
 
 RELEASE_SHA="${1:-}"
 if [ -z "$RELEASE_SHA" ]; then
