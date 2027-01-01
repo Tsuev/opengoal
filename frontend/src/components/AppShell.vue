@@ -146,9 +146,9 @@ onUnmounted(() => {
     <aside class="sidebar desktop">
       <RouterLink to="/today" class="brand">
         <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
-          <rect width="64" height="64" rx="15" fill="#19191b" stroke="rgba(255,255,255,.12)" />
-          <path d="M43.5 20.5a18 18 0 1 0 2.4 15.2" fill="none" stroke="#4cc38a" stroke-width="5" stroke-linecap="round" />
-          <circle cx="32" cy="32" r="3.4" fill="#ededee" />
+          <rect width="64" height="64" fill="#000000" />
+          <circle cx="32" cy="32" r="26" fill="none" stroke="#ffffff" stroke-width="6" />
+          <rect x="3" y="29" width="58" height="6" fill="#ffffff" />
         </svg>
         OpenGoal
       </RouterLink>
