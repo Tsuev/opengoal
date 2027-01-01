@@ -1765,6 +1765,13 @@ button {
   }
 }
 
+/* iOS standalone PWA: guarantee a safe gap for the notch/Dynamic Island even if env() is reported as 0. */
+@media (display-mode: standalone) and (max-width: 1024px) {
+  :root {
+    --safe-top: calc(max(env(safe-area-inset-top, 0px), 54px) + 6px);
+  }
+}
+
 @media (max-width: 370px) {
   .topbar .sync-btn {
     display: none;
