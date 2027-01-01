@@ -1,0 +1,94 @@
+name: Deploy OpenGoal
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opengoal-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Tests
+        run: pnpm test
+
+      - name: Build frontend and compile backend
+        run: pnpm build
+
+      - name: Prepare production release
+        run: |
+          set -euo pipefail
+          rm -rf .deploy
+          pnpm --filter @opengoal/backend deploy --prod --legacy .deploy/backend
+          mkdir -p .release/frontend .release/backend .release/scripts
+          cp -R frontend/dist/. .release/frontend/
+          cp -R backend/dist .release/backend/dist
+          cp -R backend/migrations .release/backend/migrations
+          cp backend/package.json .release/backend/package.json
+          cp -R .deploy/backend/node_modules .release/backend/node_modules
+          printf '%s\n' '{"name":"@opengoal/backend","private":true,"type":"module"}' > .release/backend/package.json
+          cp infrastructure/scripts/activate-release.sh .release/scripts/activate-release.sh
+          chmod +x .release/scripts/activate-release.sh
+          rm -rf .release/frontend/maps .deploy
+          tar -czf opengoal-release.tar.gz -C .release .
+          ls -lh opengoal-release.tar.gz
+
+      - name: Deploy to server
+        env:
+          DEPLOY_IP: ${{ secrets.DEPLOY_IP }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for name in DEPLOY_IP DEPLOY_USER DEPLOY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "Missing GitHub secret: $name" >&2
+              exit 1
+            fi
+          done
+          case "$DEPLOY_IP" in *[!a-zA-Z0-9.:-]*|'') echo 'Invalid DEPLOY_IP' >&2; exit 1;; esac
+          case "$DEPLOY_USER" in *[!a-zA-Z0-9_-]*|'') echo 'Invalid DEPLOY_USER' >&2; exit 1;; esac
+          case "$DEPLOY_IP" in
+            82.202.156.136) HOST_KEY_LINE="$(cat infrastructure/known_hosts)";;
+            *) echo 'No trusted host key pinned for this DEPLOY_IP' >&2; exit 1;;
+          esac
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$HOST_KEY_LINE" > "$HOME/.ssh/opengoal_known_hosts"
+          chmod 600 "$HOME/.ssh/opengoal_known_hosts"
+          SSH_OPTS=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/opengoal_known_hosts" -o ConnectTimeout=20)
+          export SSHPASS="$DEPLOY_PASSWORD"
+          sshpass -e ssh "${SSH_OPTS[@]}" "$DEPLOY_USER@$DEPLOY_IP" "mkdir -p /var/www/opengoal/incoming"
+          sshpass -e scp "${SSH_OPTS[@]}" opengoal-release.tar.gz "$DEPLOY_USER@$DEPLOY_IP:/var/www/opengoal/incoming/$RELEASE_SHA.tar.gz"
+          sshpass -e ssh "${SSH_OPTS[@]}" "$DEPLOY_USER@$DEPLOY_IP" "bash -s -- '$RELEASE_SHA'" < infrastructure/scripts/activate-release.sh
+          rm -f opengoal-release.tar.gz

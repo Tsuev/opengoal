@@ -1,0 +1,33 @@
+[Unit]
+Description=OpenGoal personal goal planner
+Documentation=https://opengoal.alwib.ru
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opengoal
+Group=opengoal
+WorkingDirectory=/var/www/opengoal/current/backend
+EnvironmentFile=/var/www/opengoal/shared/.env
+ExecStart=__NODE_BIN__ /var/www/opengoal/current/backend/dist/index.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+# Single backend process; no PM2 or separate worker.
+LimitNOFILE=4096
+MemoryMax=300M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/opengoal/shared
+# Application writes its own size-bounded logs to shared/logs.
+# stdout is discarded; stderr (fatal startup errors only) goes to journald once.
+StandardOutput=null
+StandardError=journal
+SyslogIdentifier=opengoal
+
+[Install]
+WantedBy=multi-user.target
